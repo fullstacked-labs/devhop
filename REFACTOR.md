@@ -17,8 +17,11 @@ item once its fix lands, or mark it done with a link to the commit.
 
 ### Shipping path
 
-No open items. B1–B16 are fixed, decided or dropped; the notes at the bottom
-record what was learned.
+The first 0.3.0 audit items (B1–B16) were fixed, decided or dropped. Later
+reports [#2](https://github.com/fullstacked-labs/devhop/issues/2) and
+[#3](https://github.com/fullstacked-labs/devhop/issues/3) exposed a readiness
+gap: public DNS could resolve a fresh hostname while the local resolver still
+failed. The CLI now separates URL allocation from local HTTPS reachability.
 
 ### Gateway (quarantined)
 
@@ -766,9 +769,8 @@ Things found while fixing the items above. Newest last.
 - `startTunnel().close()` now returns a promise that resolves when cloudflared
   has exited (SIGTERM, then SIGKILL after 500 ms). `quit()` awaits it, so a
   SIGTERM to devhop takes about half a second when cloudflared ignores SIGTERM.
-  The `uncaughtException` and `onError` paths still call `cleanup()` and exit
-  without awaiting it, so a crash can still leave a SIGTERM-ignoring
-  cloudflared behind.
+  The `uncaughtException` and `onError` paths now await the same cleanup before
+  exiting.
 - The `closed` JSON event moved after the wait, so it now means cloudflared is
   gone. The "Tunnel disconnected" line still prints when the signal arrives.
 - Ctrl+C in a terminal also delivers SIGINT to cloudflared directly (same

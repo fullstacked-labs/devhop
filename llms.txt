@@ -8,7 +8,7 @@
 - Agent skill: https://github.com/fullstacked-labs/devhop/blob/main/skills/devhop/SKILL.md
 
 ## Tested frameworks
-Checked nightly in CI (page loads and hot reload works through the tunnel, and the same checks fail without devhop): Vite 8 (React), Next.js 16, Nuxt 4, SvelteKit 3, Astro 7.
+Checked nightly in CI for Vite 8 (React), Next.js 16, Nuxt 4, SvelteKit 3 and Astro 7 by sending the headers cloudflared delivers directly to each dev server and through devhop's local proxy (page load and hot reload work through the proxy, and the same checks fail without it). A separate canary covers a real quick tunnel with a stub app.
 
 ## Key Capabilities
 - Vite-based servers answer 403 `Blocked request. This host ("...") is not allowed.` for the tunnel host; devhop rewrites Host, Origin and Referer to `localhost:<port>` so no `allowedHosts` edit is needed.
@@ -18,7 +18,9 @@ Checked nightly in CI (page loads and hot reload works through the tunnel, and t
 - Upstream HTTPS certificates are not verified, so self-signed certificates work. A wrong scheme returns `502` with a hint to retry using the matching URL scheme.
 - Prints a compact terminal QR code (`--no-qr` to skip).
 - Mobile inspector: `https://<tunnel>/__devhop/inspect` provides an app preview iframe, a one-tap Eruda bookmarklet, and Vite/Next.js bundler recipes.
-- Agent-ready: `--json` prints one JSON event per line on stdout (`ready` with `url`, `inspectUrl` and `edgeReady`; `reconnecting`; `error` with a stable `code`; `closed`) so coding agents can act on failures.
+- Agent-ready: `--json` emits `allocated` as soon as the URL exists, with `url`, `inspectUrl`, `target`, `port`, `host` and `protocol`. It then emits `ready` only after the tunnel hostname resolves through the system resolver and `/__devhop/inspect` returns HTTP 200 from the devhop machine (at most 75 s, `edgeReady: true`), or `preview_timeout` with `url` and `reason` (`dns`, `http`, `network`) while the tunnel stays open on the same URL. Also `reconnecting`, `error` with a stable `code`, and `closed`.
+- Readiness scope: `ready` proves the route from the machine running devhop, not the app's own response (the proxy serves the inspector) and not the phone's DNS.
+- The dashboard shows the URL immediately, verifies the preview route before printing the QR code, and on timeout says whether DNS, the HTTP response or the connection failed.
 - `npx devhop --doctor` (add `--json` for a `doctor` event) prints diagnostics to paste into bug reports.
 - Corporate firewall bypass: `--http2` routes the tunnel over HTTP/2 (TCP 443) when UDP/QUIC is blocked.
 - cloudflared is downloaded once, pinned and checked against a SHA-256; set `DEVHOP_CLOUDFLARED=/path/to/cloudflared` to use your own binary.

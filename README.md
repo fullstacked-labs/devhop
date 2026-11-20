@@ -31,7 +31,7 @@ npx devhop [port]
   Target:       http://localhost:3000
   Mobile URL:   https://breeze-sunset-vintage-glade.trycloudflare.com
   ⚠ Public link — anyone with it can open your dev server. Ctrl+C when done.
-
+  ✔ Tunnel reachable from this machine. Target app not checked.
   ✔ Connected to Cloudflare Edge [ARN]
 
   Scan with your iPhone or Android camera:
@@ -40,9 +40,11 @@ npx devhop [port]
   Press Ctrl+C to stop the tunnel and disconnect.
 ```
 
+The URL appears as soon as cloudflared allocates it. Wait for the QR code or `ready` before opening it: devhop waits five seconds before its first lookup so an early DNS failure is less likely to be cached. It then uses your system resolver and checks for HTTP 200 from `/__devhop/inspect`, which devhop's proxy serves itself. This confirms the tunnel route from this machine, not the target app or your phone's DNS. If the check times out after 75 seconds total, devhop keeps the same URL and shows the QR code unless you passed `--no-qr`. Your phone may use a different resolver; if the first try fails, wait a moment and reopen the same URL.
+
 ## Your agent built it. Now see it on your phone.
 
-Ask your coding agent "show me this on my phone". It runs `npx devhop --json`, reads the URL from the first event, and hands it back. You scan it, and the page hot-reloads while the agent keeps editing.
+Ask your coding agent "show me this on my phone". It runs `npx devhop --json`, reads the URL from the `allocated` event, waits for `ready` (at most 75 seconds) so the first scan does not hit a hostname that has not propagated, and hands the URL back. On `preview_timeout` it hands back the same URL with the failing reason and a retry note. You scan it, and the page hot-reloads while the agent keeps editing.
 
 The skill is at [`skills/devhop/SKILL.md`](./skills/devhop/SKILL.md), and the [JSON events](#json-events-for-agents-and-scripts) are below.
 
@@ -56,7 +58,7 @@ The skill is at [`skills/devhop/SKILL.md`](./skills/devhop/SKILL.md), and the [J
 | SvelteKit | 3.1.0 | ✅ | ✅ | 403 `Blocked request. This host … is not allowed.` |
 | Astro | 7.4.2 | ✅ | ✅ | 403 `Blocked request. This host … is not allowed.` |
 
-Checked nightly in CI; see the [smoke workflow](./.github/workflows/smoke.yml). "Without devhop" is the same request sent straight to the dev server with the tunnel's Host header.
+Checked nightly in CI; see the [smoke workflow](./.github/workflows/smoke.yml). Each run sends the headers cloudflared delivers (`Host`, `Origin`, `Referer`, `X-Forwarded-Proto`, `X-Forwarded-For`) straight to the dev server, then through devhop's local proxy; "without devhop" means those same requests sent straight to the dev server.
 
 ## Quickstart
 
@@ -102,19 +104,37 @@ npx devhop --doctor          Print diagnostics for bug reports
 
 | `event` | When | Fields |
 | --- | --- | --- |
-| `ready` | The public URL is known | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol`, `edgeReady` |
+| `allocated` | cloudflared printed the tunnel URL | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol` |
+| `ready` | The preview route answered from this machine, at most 75 seconds after `allocated` | Same fields, plus `edgeReady: true` |
+| `preview_timeout` | The route still did not answer 200 after 75 seconds; the tunnel stays open on the same URL | `url`, `reason` (`dns`, `http` or `network`) |
 | `reconnecting` | The tunnel is retrying | `attempt` |
 | `error` | Before exiting non-zero | `code`, `message` |
 | `closed` | After Ctrl+C or SIGTERM | none |
 | `doctor` | `npx devhop --doctor --json` | `devhop`, `node`, `platform`, `arch`, `cloudflared`, `devPorts`, `cacheDir` |
 
-`edgeReady` is `false` when Cloudflare hadn't answered after 20 seconds. The URL is still valid; reload after a few seconds.
+`allocated` always comes first; on a working tunnel it is followed by either `ready` or `preview_timeout` for that URL. `allocated` carries the URL; `ready` and `preview_timeout` say whether the route was verified from this machine. The readiness probe asks the tunnel hostname for `/__devhop/inspect` through the system resolver and counts only HTTP 200. The proxy serves that page itself, so `ready` does not test the app behind it, and it says nothing about the phone's DNS. `reason` classifies the last failed attempt: `dns` (hostname lookup failed), `http` (a response arrived but it was not 200), or `network` (the HTTPS request failed before a response).
+
+On success:
 
 ```json
+{"event":"allocated","url":"https://example.trycloudflare.com","inspectUrl":"https://example.trycloudflare.com/__devhop/inspect","target":"http://127.0.0.1:3000","port":3000,"host":"127.0.0.1","protocol":"http:"}
 {"event":"ready","url":"https://example.trycloudflare.com","inspectUrl":"https://example.trycloudflare.com/__devhop/inspect","target":"http://127.0.0.1:3000","port":3000,"host":"127.0.0.1","protocol":"http:","edgeReady":true}
+```
+
+If the route does not answer in time, devhop keeps running with the tunnel and URL up:
+
+```json
+{"event":"preview_timeout","url":"https://example.trycloudflare.com","reason":"dns"}
+```
+
+Other events are unchanged; for example:
+
+```json
 {"event":"reconnecting","attempt":1}
 {"event":"error","code":"NO_DEV_SERVER","message":"No active dev server detected on standard dev ports. Pass a port, e.g. npx devhop 3000."}
 ```
+
+Before this change, `ready` meant only that the URL was known, and it could fire while the hostname still failed to resolve; `edgeReady` could be `false` after 20 seconds. Scripts should read the URL from `allocated` and use `ready` as the readiness signal. A script that already waited for `ready` keeps that meaning, but the wait can now take up to 75 seconds and it must handle `preview_timeout` instead of treating a missing `ready` as a tunnel failure. No flags were added.
 
 Error codes: `INVALID_ARGUMENT`, `INVALID_TARGET`, `NO_DEV_SERVER`, `CLOUDFLARED_INSTALL_FAILED`, `PROXY_START_FAILED`, `TUNNEL_START_FAILED`, `TUNNEL_EXITED`, `UNCAUGHT`. Machine-readable summary: [`llms.txt`](./llms.txt).
 
@@ -191,6 +211,8 @@ Because the tunnel is genuine HTTPS, the Web APIs that need a secure context wor
 **`navigator.mediaDevices` is still undefined.** The page must be a secure context in a real browser tab. It is also undefined in home-screen web apps and some in-app browsers, and old code may call the deprecated `navigator.getUserMedia`. Open the tunnel URL in Safari or Chrome directly.
 
 **Can I get a persistent URL?** Not on quick tunnels. Every run gets a new random subdomain.
+
+**`ready` fired, but the phone still cannot open the URL.** `ready` means the tunnel route answered devhop's inspector from the machine running devhop. It does not test the app's own response, and it says nothing about the phone's resolver. Retry the same URL; if the phone reports `ERR_NAME_NOT_RESOLVED`, wait a few seconds, and if it still fails, try another network. Restarting devhop creates a different URL and does not make this one resolve sooner.
 
 ## Security & exposure
 

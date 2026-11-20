@@ -27,9 +27,18 @@ the pattern has not been confirmed against a real run yet.
 ## Canary
 
 `node smoke/canary.js` runs the real thing end to end: it starts the stub server, runs
-`bin/devhop.js <port> --json`, waits for the `ready` event, fetches the public URL and the
-inspector page through a live trycloudflare tunnel, then sends SIGINT and expects `closed`.
-It needs network access.
+`bin/devhop.js <port> --json`, requires `allocated` first, then `ready` (75 s probe budget;
+90 s allowed for the event), and asserts both carry the same URL and metadata, with
+`edgeReady: true`. The first request after `ready` is the inspector page: it must return
+200 immediately, with no retry, because `ready` already proved that route. A separate
+single request checks the app through the tunnel. A `preview_timeout` is reported with
+its `reason` and URL and fails the canary; the tunnel must still be running. The run
+then sends SIGINT and expects `closed`.
+The canary logs the time from `allocated` to `ready` or `preview_timeout`
+separately from the total run time.
+
+Startup, including a first-run cloudflared download, gets 120 s before the `allocated`
+event. It needs network access.
 
 trycloudflare has no SLA, so one red night is noise and two in a row are a signal. Don't make the
 canary a required check.

@@ -42,14 +42,22 @@ npx devhop 3000 --http2             # use when the tunnel fails on networks that
 1. Make sure the dev server is running. If you know its port or URL, pass it
    exactly as the dev server printed it.
 2. Run `npx devhop <port> --json` in the background. Stdout is one JSON object
-   per line with an `event` field. Read lines until `event` is `"ready"`; it
-   carries `url`, `inspectUrl`, `target`, `port`, `host`, `protocol` and `edgeReady`
-   (`false` means Cloudflare hadn't answered after 20 s; tell the user to reload
-   after a few seconds). Later
-   lines can be `reconnecting` (the tunnel is retrying), `error` (`code` and
-   `message`, followed by a non-zero exit) and `closed`.
-3. Give the user the `url`. If they can see the terminal, tell them to scan
-   the QR code there (run without `--json` for that). Keep it plain, for example:
+   per line with an `event` field. `allocated` comes first with `url`,
+   `inspectUrl`, `target`, `port`, `host` and `protocol`; the URL exists, but its
+   hostname may not resolve yet. Then wait for `ready` (same fields plus
+   `edgeReady: true`), emitted after the hostname resolves from this machine and
+   `/__devhop/inspect` returns HTTP 200, within 75 s. If that fails you get
+   `preview_timeout` with `url` and `reason` (`dns`, `http` or `network`), and
+   the tunnel stays open on the same URL. Later lines can be `reconnecting`
+   (the tunnel is retrying), `error` (`code` and `message`, followed by a
+   non-zero exit) and `closed`.
+3. Give the user the `url` once `ready` arrives. On `preview_timeout`, give the
+   same URL anyway, say devhop could not verify it from this machine (name the
+   reason), and tell the user to retry the link in a few seconds; devhop does
+   not re-check by itself. `ready` covers the route from this machine only: it
+   does not promise the app's own response or the phone's DNS. If the user can
+   see the terminal, tell them to scan the QR code there; it appears once the
+   route is verified (run without `--json` for that). Keep it plain, for example:
    "Here's your phone preview link. It updates as I edit, and the mic and camera work."
 4. On an `error` event, act on its `code`:
    - `NO_DEV_SERVER`: start the dev server, then pass its port.

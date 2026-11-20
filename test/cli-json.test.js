@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isPortOpen } from '../src/port.js';
 
 async function runStubbed(args) {
@@ -59,9 +61,8 @@ test('without --json the invalid-target error prints no JSON on stdout', async (
   assert.deepEqual(stdout, []);
 });
 
-// Runs `devhop 9 --json` against a cloudflared stub that records its argv and
-// ignores SIGTERM, and waits until the stub is up.
-async function startDevhopWithStub(t) {
+// The cloudflared stub records its argv, optionally announces a URL and ignores SIGTERM.
+async function startDevhopWithStub(t, { announceUrl, nodeArgs = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devhop-cli-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const stateFile = path.join(dir, 'state.json');
@@ -69,12 +70,13 @@ async function startDevhopWithStub(t) {
   fs.writeFileSync(stub, [
     '#!/usr/bin/env node',
     `require('fs').writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2) }));`,
+    ...(announceUrl ? [`process.stderr.write(${JSON.stringify(`INF |  ${announceUrl}  |\n`)});`] : []),
     "process.on('SIGTERM', () => {});",
     'setInterval(() => {}, 1000);',
   ].join('\n'));
   fs.chmodSync(stub, '755');
 
-  const devhop = spawn(process.execPath, [new URL('../bin/devhop.js', import.meta.url).pathname, '9', '--json'], {
+  const devhop = spawn(process.execPath, [...nodeArgs, new URL('../bin/devhop.js', import.meta.url).pathname, '9', '--json'], {
     env: { ...process.env, DEVHOP_CLOUDFLARED: stub },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -112,4 +114,99 @@ test('SIGTERM leaves no cloudflared behind, even one that ignores SIGTERM', asyn
   assert.equal(await exited, 0);
   assert.throws(() => process.kill(state.pid, 0), { code: 'ESRCH' }, 'cloudflared must be gone when devhop exits');
   assert.equal(JSON.parse(output().trim()).event, 'closed');
+});
+
+const tunnelHost = 'devhop-grace-test.trycloudflare.com';
+
+async function startGraceRun(t) {
+  let requests = 0;
+  const server = http.createServer((req, res) => {
+    const inspector = req.method === 'HEAD' && req.url === '/__devhop/inspect';
+    res.writeHead(inspector && ++requests > 1 ? 200 : 404).end();
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devhop-grace-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const preload = path.join(dir, 'probe.cjs');
+  // Keep the real CLI, timers, and socket lookup. Swap TLS for local HTTP;
+  // the live canary covers the actual TLS route.
+  fs.writeFileSync(preload, `
+    const http = require('node:http');
+    const https = require('node:https');
+    const log = console.log;
+    const now = () => Number(process.hrtime.bigint()) / 1e6;
+    console.log = (line, ...args) => {
+      if (typeof line === 'string' && line.startsWith('{"event":"allocated"')) {
+        log(JSON.stringify({ trace: 'allocation-clock', ms: now() }));
+      }
+      log(line, ...args);
+    };
+    const request = https.request;
+    https.request = (url, options, callback) => {
+      const target = new URL(url);
+      if (target.hostname !== '${tunnelHost}') return request(url, options, callback);
+      return http.request({
+        ...options, hostname: target.hostname, port: ${server.address().port}, path: target.pathname,
+        family: 4,
+        lookup(host, options, callback) {
+          log(JSON.stringify({ trace: 'lookup', ms: now() }));
+          callback(null, '127.0.0.1', 4);
+        }
+      }, (res) => {
+        log(JSON.stringify({ trace: 'response', status: res.statusCode }));
+        callback(res);
+      });
+    };
+  `);
+  return startDevhopWithStub(t, {
+    announceUrl: `https://${tunnelHost}`,
+    nodeArgs: ['--require', preload]
+  });
+}
+
+const records = (run) => run.output().split('\n').slice(0, -1).map((line) => JSON.parse(line));
+
+async function waitForEvent(run, name) {
+  const end = performance.now() + 10_000;
+  while (performance.now() < end) {
+    const events = records(run);
+    if (events.some(({ event }) => event === name)) return events;
+    if (run.devhop.exitCode !== null) break;
+    await delay(20);
+  }
+  assert.fail(`devhop did not emit ${name}:\n${run.output()}`);
+}
+
+test('devhop waits before lookup and emits ready only after a successful inspector probe', {
+  skip: process.platform === 'win32',
+  timeout: 15_000
+}, async (t) => {
+  const run = await startGraceRun(t);
+  const events = await waitForEvent(run, 'ready');
+  assert.deepEqual(events.filter(({ trace, event }) => trace || ['allocated', 'ready', 'preview_timeout'].includes(event))
+    .map(({ trace, status, event }) => status ?? trace ?? event),
+  ['allocation-clock', 'allocated', 'lookup', 404, 'lookup', 200, 'ready']);
+  const started = events.find(({ trace }) => trace === 'allocation-clock').ms;
+  const lookup = events.find(({ trace }) => trace === 'lookup').ms;
+  assert.ok(lookup - started >= 4950, `first lookup was ${lookup - started} ms after allocation`);
+});
+
+test('SIGINT during the grace closes devhop and reaps cloudflared without a lookup', {
+  skip: process.platform === 'win32',
+  timeout: 15_000
+}, async (t) => {
+  const run = await startGraceRun(t);
+  await waitForEvent(run, 'allocated');
+  const exited = new Promise((resolve) => run.devhop.once('close', resolve));
+  run.devhop.kill('SIGINT');
+
+  assert.equal(await exited, 0);
+  assert.deepEqual(records(run).filter(({ trace, event }) => trace || ['allocated', 'ready', 'preview_timeout', 'closed'].includes(event))
+    .map(({ trace, event }) => trace ?? event), ['allocation-clock', 'allocated', 'closed']);
+  assert.throws(() => process.kill(run.state.pid, 0), { code: 'ESRCH' });
 });

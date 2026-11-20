@@ -9,6 +9,7 @@ import { printHelp, displayDashboard } from './ui.js';
 import { createRequire } from 'node:module';
 
 const { version: VERSION } = createRequire(import.meta.url)('../package.json');
+const INITIAL_PROBE_DELAY_MS = 5000;
 
 // Prints the error (as a JSON event too under --json) and exits.
 function fail({ json, code, message, hint }) {
@@ -96,8 +97,8 @@ export async function run(args = []) {
 
   let publicUrl = null;
   let edgeLocation = null;
-  let edgeSlow = false;
-  let announced = false;
+  let preview = null;
+  const previewAbort = new AbortController();
 
   // Create reverse proxy with header masquerade & response rewriting
   const { server } = createMasqueradeProxy({
@@ -138,6 +139,7 @@ export async function run(args = []) {
   const cleanup = () => {
     if (cleanedUp) return tunnelClosed;
     cleanedUp = true;
+    previewAbort.abort();
     if (tunnelHandle) tunnelClosed = tunnelHandle.close();
     try { server.close(); } catch (_) {}
     if (!isJson) console.log(`\n${pc.yellow('✔')} Tunnel disconnected. Cleaned up.\n`);
@@ -146,75 +148,84 @@ export async function run(args = []) {
   // Exit only after cloudflared is gone: process.exit would cancel the SIGKILL
   // fallback, and a cloudflared that ignores SIGTERM would be left running.
   const quit = async () => {
+    if (cleanedUp) return;
     await cleanup();
     emit({ event: 'closed' });
     process.exit(0);
   };
   const renderDashboard = () => {
-    displayDashboard(publicUrl, targetPort, targetHost, targetProtocol, showQr, edgeLocation, edgeSlow);
+    displayDashboard(publicUrl, targetPort, targetHost, targetProtocol, showQr, edgeLocation, preview);
   };
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) {
     process.on(sig, quit);
   }
-  process.on('uncaughtException', (err) => {
-    cleanup();
+  process.on('uncaughtException', async (err) => {
+    if (cleanedUp) return;
     emit({ event: 'error', code: 'UNCAUGHT', message: err.message });
     console.error(pc.red(`\nUncaught error: ${err.message}`));
+    await cleanup();
     process.exit(1);
   });
   process.on('exit', cleanup);
-  const announce = (url, edgeReady) => {
-    announced = true;
-    if (isJson) {
-      emit({ event: 'ready', url, inspectUrl: `${url}/__devhop/inspect`, target: `${targetProtocol === 'https:' ? 'https' : 'http'}://${urlHost(targetHost)}:${targetPort}`, port: targetPort, host: targetHost, protocol: targetProtocol, ...(edgeReady !== undefined && { edgeReady }) });
-    } else {
-      renderDashboard();
-    }
-  };
   tunnelHandle = startTunnel({
     localPort: proxyPort,
     binPath,
     protocol,
     onLocation: (loc) => {
+      if (cleanedUp) return;
       if (loc !== edgeLocation) {
         edgeLocation = loc;
-        if (announced && !isJson) renderDashboard();
+        if (publicUrl && !isJson) renderDashboard();
       }
     },
-    // A fresh quick tunnel answers 530 for a few seconds after cloudflared
-    // prints its URL; announcing earlier sends the first scan to an error page.
     onUrl: async (url) => {
-      publicUrl = url;
-      if (!isJson) console.log(pc.dim('  Waiting for Cloudflare edge...'));
-      const edge = await waitForEdge(url);
       if (cleanedUp) return;
-      edgeSlow = !edge.ready;
-      announce(url, edge.ready);
+      publicUrl = url;
+      const metadata = {
+        url,
+        inspectUrl: `${url}/__devhop/inspect`,
+        target: `${targetProtocol}//${urlHost(targetHost)}:${targetPort}`,
+        port: targetPort,
+        host: targetHost,
+        protocol: targetProtocol
+      };
+      emit({ event: 'allocated', ...metadata });
+      if (!isJson) renderDashboard();
+
+      // A lookup right after allocation can cache a negative DNS answer.
+      preview = await waitForEdge(url, {
+        initialDelayMs: INITIAL_PROBE_DELAY_MS,
+        signal: previewAbort.signal
+      });
+      if (cleanedUp) return;
+      if (preview.ready) {
+        emit({ event: 'ready', ...metadata, edgeReady: true });
+      } else {
+        emit({ event: 'preview_timeout', url, reason: preview.reason });
+      }
+      if (!isJson) renderDashboard();
     },
     onRetry: (attempt) => {
       emit({ event: 'reconnecting', attempt });
       if (!isJson) console.log(pc.yellow('↻ Quick-tunnel setup failed — retrying once in 2s...'));
     },
-    onError: (err) => {
+    onError: async (err) => {
+      if (cleanedUp) return;
       emit({ event: 'error', code: 'TUNNEL_START_FAILED', message: err.message });
       console.error(pc.red(`\nFailed to start cloudflared: ${err.message}`));
-      cleanup();
+      await cleanup();
       process.exit(1);
     },
     onClose: (code, details) => {
-      if (!cleanedUp) {
-        const isError = (code !== 0 && code !== null) || (!details?.urlFound);
-        if (isError) {
-          const exitDesc = code !== null ? `code ${code}` : `signal ${details?.signal || 'UNKNOWN'}`;
-          emit({ event: 'error', code: 'TUNNEL_EXITED', message: `cloudflared exited unexpectedly (${exitDesc})` });
-          console.error(pc.red(`\ncloudflared exited unexpectedly (${exitDesc}):`));
-          if (details?.recentOutput) {
-            console.error(pc.dim(details.recentOutput.split('\n').map((l) => '  > ' + l).join('\n')));
-          }
-        }
-        cleanup();
-        process.exit(typeof code === 'number' && code !== 0 ? code : (isError ? 1 : 0));
+      if (cleanedUp) return;
+      const exitDesc = code !== null ? `code ${code}` : `signal ${details?.signal || 'UNKNOWN'}`;
+      emit({ event: 'error', code: 'TUNNEL_EXITED', message: `cloudflared exited unexpectedly (${exitDesc})` });
+      console.error(pc.red(`\ncloudflared exited unexpectedly (${exitDesc}):`));
+      if (details?.recentOutput) {
+        console.error(pc.dim(details.recentOutput.split('\n').map((l) => '  > ' + l).join('\n')));
       }
+      cleanup();
+      process.exit(code || 1);
     }
   });
 }
