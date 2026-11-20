@@ -99,9 +99,8 @@ test('Proxy rewrites both http:// and https:// Location headers in redirects', a
   const backend = http.createServer((req, res) => {
     redirectCount++;
     const scheme = redirectCount === 1 ? 'http' : 'https';
-    res.writeHead(302, {
-      Location: `${scheme}://localhost:${backendPort}/dashboard?param=test#section`
-    });
+    const suffix = scheme === 'http' ? '?param=test#section' : '#section';
+    res.writeHead(302, { Location: `${scheme}://localhost:${backendPort}${suffix}` });
     res.end();
   });
 
@@ -125,7 +124,7 @@ test('Proxy rewrites both http:// and https:// Location headers in redirects', a
   assert.strictEqual(res.status, 302);
   assert.strictEqual(
     res.headers.get('location'),
-    `${publicTunnelUrl}/dashboard?param=test#section`,
+    `${publicTunnelUrl}?param=test#section`,
     'http:// redirect must be rewritten to public tunnel URL'
   );
 
@@ -134,7 +133,7 @@ test('Proxy rewrites both http:// and https:// Location headers in redirects', a
   assert.strictEqual(res.status, 302);
   assert.strictEqual(
     res.headers.get('location'),
-    `${publicTunnelUrl}/dashboard?param=test#section`,
+    `${publicTunnelUrl}#section`,
     'https:// redirect must be rewritten to public tunnel URL'
   );
 });
@@ -146,7 +145,7 @@ test('Proxy rewrites Access-Control-Allow-Origin response header to public tunne
 
   const backend = http.createServer((req, res) => {
     res.writeHead(200, {
-      'Access-Control-Allow-Origin': `https://localhost:${backendPort}`,
+      'Access-Control-Allow-Origin': req.url === '/external' ? 'https://localhost.example.com' : `https://localhost:${backendPort}`,
       'Access-Control-Allow-Credentials': 'true'
     });
     res.end('ok');
@@ -172,6 +171,8 @@ test('Proxy rewrites Access-Control-Allow-Origin response header to public tunne
     publicTunnelUrl,
     'Access-Control-Allow-Origin must be rewritten to the public tunnel URL'
   );
+  const external = await fetch(`http://127.0.0.1:${proxyPort}/external`);
+  assert.strictEqual(external.headers.get('access-control-allow-origin'), 'https://localhost.example.com');
 });
 
 test('Proxy strips Domain=localhost and Domain=.localhost from response Set-Cookie headers', async (t) => {
@@ -182,7 +183,8 @@ test('Proxy strips Domain=localhost and Domain=.localhost from response Set-Cook
     res.setHeader('Set-Cookie', [
       `session_token=secret123; Domain=localhost; Path=/; HttpOnly; SameSite=Lax`,
       `dotted_cookie=abc; Domain=.localhost; Path=/`,
-      `ipv6_cookie=xyz; domain=[::1]; Path=/`
+      `ipv6_cookie=xyz; domain=[::1]; Path=/`,
+      `custom=abc; Domain=localhost.example.com; Path=/`
     ]);
     res.writeHead(200);
     res.end('ok');
@@ -205,11 +207,12 @@ test('Proxy strips Domain=localhost and Domain=.localhost from response Set-Cook
   const res = await fetch(`http://127.0.0.1:${proxyPort}/test`);
   const rawCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [res.headers.get('set-cookie')];
 
-  assert.strictEqual(rawCookies.length, 3);
+  assert.strictEqual(rawCookies.length, 4);
   assert.ok(!rawCookies[0].includes('Domain=localhost'), 'Domain=localhost must be stripped');
   assert.ok(!rawCookies[1].includes('Domain=.localhost'), 'Domain=.localhost must be stripped');
   assert.ok(!rawCookies[2].includes('domain=[::1]'), 'domain=[::1] must be stripped');
   assert.ok(rawCookies[0].includes('Path=/'), 'Path attribute must remain intact');
+  assert.strictEqual(rawCookies[3], 'custom=abc; Domain=localhost.example.com; Path=/');
 });
 
 test('Port probing and auto-detection identifies open dev server ports', async (t) => {
@@ -244,6 +247,13 @@ test('parseTarget dynamically handles ports, hosts, URLs, and edge cases', () =>
   assert.deepStrictEqual(parseTarget('[::1]:3000'), { port: 3000, host: '::1', protocol: 'http:' });
   assert.deepStrictEqual(parseTarget('http://[::1]:3000'), { port: 3000, host: '::1', protocol: 'http:' });
   assert.deepStrictEqual(parseTarget('https://[::1]:8443'), { port: 8443, host: '::1', protocol: 'https:' });
+  // Regression: URL drops the default http port, but an explicit :80 is a target.
+  assert.deepStrictEqual(parseTarget('localhost:80'), { port: 80, host: 'localhost', protocol: 'http:' });
+  assert.deepStrictEqual(parseTarget('127.0.0.1:80'), { port: 80, host: '127.0.0.1', protocol: 'http:' });
+  assert.deepStrictEqual(parseTarget('[::1]:80'), { port: 80, host: '::1', protocol: 'http:' });
+  assert.deepStrictEqual(parseTarget('http://localhost:80'), { port: 80, host: 'localhost', protocol: 'http:' });
+  assert.strictEqual(parseTarget('localhost'), null, 'bare hostname without a port stays invalid');
+  assert.strictEqual(parseTarget('[::1]'), null, 'bare IPv6 host without a port stays invalid');
   assert.strictEqual(urlHost('::1'), '[::1]');
   assert.strictEqual(urlHost('127.0.0.1'), '127.0.0.1');
   assert.strictEqual(urlHost('localhost'), 'localhost');
@@ -460,6 +470,25 @@ test('Proxy closes the upstream response when the client aborts mid-stream', asy
   });
   await Promise.race([backendClosed, deadline]);
   clearTimeout(timer);
+});
+
+test('Proxy closes a WebSocket handshake when the upstream closes without responding', { timeout: 2000 }, async (t) => {
+  const backend = net.createServer((socket) => socket.once('data', () => socket.end()));
+  t.after(() => backend.close());
+  await new Promise((resolve) => backend.listen(0, '127.0.0.1', resolve));
+
+  const { server: proxy } = createMasqueradeProxy({ targetPort: backend.address().port });
+  t.after(() => proxy.close());
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+
+  const client = net.connect(proxy.address().port, '127.0.0.1');
+  t.after(() => client.destroy());
+  await new Promise((resolve, reject) => {
+    client.once('end', resolve);
+    client.once('error', reject);
+    client.write('GET /ws HTTP/1.1\r\nHost: devhop\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    client.resume();
+  });
 });
 
 for (const [label, bodySize] of [['small', 5], ['multi-chunk', 200_000]]) {

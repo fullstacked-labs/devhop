@@ -52,6 +52,12 @@ export function parseTarget(input) {
     let port = parsed.port ? Number(parsed.port) : null;
     if (!port && hasProtocol) {
       port = parsed.protocol === 'https:' ? 443 : 80;
+    } else if (!port) {
+      // WHATWG URL drops the default http/https port, so `host:80` parses with
+      // an empty `port`. Read the explicit port from the authority instead;
+      // no match means the input was a bare hostname, which stays invalid.
+      const explicit = trimmed.match(/^(?:\[[^\]]*\]|[^/?#:]*):(\d+)(?:[/?#]|$)/);
+      if (explicit) port = Number(explicit[1]);
     }
     if (!(port > 0 && port <= 65535)) return null;
     // URL hostnames keep IPv6 brackets, but sockets want the bare address.

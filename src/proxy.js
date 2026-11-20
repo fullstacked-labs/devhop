@@ -57,8 +57,8 @@ const INSPECT_PAGE = `<!doctype html>
 </body>
 </html>`;
 
-const LOCAL_HOST_PATTERN = /^https?:\/\/\.?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(?=\/|$)/i;
-const DOMAIN_COOKIE_PATTERN = /;\s*domain=(\.?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]))/gi;
+const LOCAL_HOST_PATTERN = /^https?:\/\/\.?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(?=[/?#]|$)/i;
+const DOMAIN_COOKIE_PATTERN = /;\s*domain=\.?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?=\s*(?:;|$))/gi;
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'transfer-encoding', 'proxy-authenticate',
   'proxy-authorization', 'te', 'trailer', 'upgrade'
@@ -139,7 +139,7 @@ export function createMasqueradeProxy({
 
     // 2. Rewrite Access-Control-Allow-Origin if backend reflects localhost origin
     const acao = headers['access-control-allow-origin'];
-    if (acao && publicUrl && /localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]/i.test(acao)) {
+    if (acao && publicUrl && acao.match(LOCAL_HOST_PATTERN)?.[0] === acao) {
       headers['access-control-allow-origin'] = publicUrl;
     }
 
@@ -237,7 +237,13 @@ export function createMasqueradeProxy({
     });
     upstreamSocket.setNoDelay(true);
     upstreamSocket.on('error', () => clientSocket.destroy());
-    clientSocket.on('error', () => upstreamSocket.destroy());
+    const closeUpstream = () => upstreamSocket.destroy();
+    clientSocket.on('error', closeUpstream);
+    clientSocket.once('close', closeUpstream);
+
+    // Until there's a status line, no pipe will forward a clean upstream FIN.
+    const closeHandshake = () => clientSocket.end();
+    upstreamSocket.once('close', closeHandshake);
 
     // Wait for the 101 (or any failure status) before wiring raw pipes.
     let buffered = Buffer.alloc(0);
@@ -252,6 +258,7 @@ export function createMasqueradeProxy({
         return;
       }
       upstreamSocket.removeListener('data', onUpstreamData);
+      upstreamSocket.removeListener('close', closeHandshake);
       const status = Number(buffered.toString('latin1').split(' ')[1]);
       if (status !== 101) {
         // Forward the refusal with its body so the client can see why. A
