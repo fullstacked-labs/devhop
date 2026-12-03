@@ -103,7 +103,7 @@ npx devhop --doctor          Print diagnostics for bug reports
 
 | `event` | When | Fields |
 | --- | --- | --- |
-| `allocated` | The public URL is known | `url` |
+| `allocated` | The public URL is known | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol` |
 | `edge_connected` | cloudflared reports an edge location | `location` |
 | `preview_status` | The HTTPS check fails or its startup deadline passes | `url`, `status`, `reason`, `httpStatus` (when available) |
 | `ready` | The preview responds over HTTPS from this machine | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol`, `edgeReady` |

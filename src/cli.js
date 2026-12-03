@@ -147,6 +147,7 @@ export async function run(args = []) {
   // Exit only after cloudflared is gone: process.exit would cancel the SIGKILL
   // fallback, and a cloudflared that ignores SIGTERM would be left running.
   const quit = async () => {
+    if (cleanedUp) return;
     await cleanup();
     emit({ event: 'closed' });
     process.exit(0);
@@ -158,10 +159,11 @@ export async function run(args = []) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) {
     process.on(sig, quit);
   }
-  process.on('uncaughtException', (err) => {
-    cleanup();
+  process.on('uncaughtException', async (err) => {
+    if (cleanedUp) return;
     emit({ event: 'error', code: 'UNCAUGHT', message: err.message });
     console.error(pc.red(`\nUncaught error: ${err.message}`));
+    await cleanup();
     process.exit(1);
   });
   process.on('exit', cleanup);
@@ -170,6 +172,7 @@ export async function run(args = []) {
     binPath,
     protocol,
     onLocation: (loc) => {
+      if (cleanedUp) return;
       if (loc !== edgeLocation) {
         edgeLocation = loc;
         emit({ event: 'edge_connected', location: loc });
@@ -177,14 +180,23 @@ export async function run(args = []) {
       }
     },
     onUrl: async (url) => {
+      if (cleanedUp) return;
       publicUrl = url;
       preview = { status: 'checking' };
-      emit({ event: 'allocated', url });
+      const metadata = {
+        url,
+        inspectUrl: `${url}/__devhop/inspect`,
+        target: `${targetProtocol}//${urlHost(targetHost)}:${targetPort}`,
+        port: targetPort,
+        host: targetHost,
+        protocol: targetProtocol,
+      };
+      emit({ event: 'allocated', ...metadata });
       if (!isJson) renderDashboard();
       for await (const update of watchPreview(url, { signal: previewCheck.signal })) {
         preview = update;
         if (update.status === 'ready') {
-          emit({ event: 'ready', url, inspectUrl: `${url}/__devhop/inspect`, target: `${targetProtocol}//${urlHost(targetHost)}:${targetPort}`, port: targetPort, host: targetHost, protocol: targetProtocol, edgeReady: true });
+          emit({ event: 'ready', ...metadata, edgeReady: true });
         } else {
           emit({ event: 'preview_status', url, ...update });
         }
@@ -195,10 +207,11 @@ export async function run(args = []) {
       emit({ event: 'reconnecting', attempt });
       if (!isJson) console.log(pc.yellow('↻ Quick-tunnel setup failed — retrying once in 2s...'));
     },
-    onError: (err) => {
+    onError: async (err) => {
+      if (cleanedUp) return;
       emit({ event: 'error', code: 'TUNNEL_START_FAILED', message: err.message });
       console.error(pc.red(`\nFailed to start cloudflared: ${err.message}`));
-      cleanup();
+      await cleanup();
       process.exit(1);
     },
     onClose: (code, details) => {
