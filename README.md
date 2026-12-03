@@ -13,7 +13,7 @@
   <img src="https://raw.githubusercontent.com/fullstacked-labs/devhop/main/docs/demo-poster.png" alt="On a phone, a plain Cloudflare tunnel gets Vite's Blocked request page. npx devhop 5173 prints a QR code, the same app loads on the phone, and switching the theme in App.jsx hot-reloads the phone in 226 ms.">
 </picture>
 
-Hot reload, real HTTPS (mic, camera, passkeys) and a QR code, with no config edits or accounts.
+Hot reload, real HTTPS (mic, camera, passkeys) and a QR code. The default quick tunnel needs no config edits or account.
 
 ```text
 Vite:     Blocked request. This host ("smoke-check.trycloudflare.com") is not allowed.
@@ -92,10 +92,32 @@ npx devhop [target] --no-qr  Expose target without printing QR code
 npx devhop [target] --json   Output tunnel JSON (for AI agents & scripts)
 npx devhop [target] --http2  Route tunnel over HTTP/2 (corporate firewall bypass)
 npx devhop [target] --wait-ready  Show the URL now and wait to print its QR code
+npx devhop [target] --hostname <name>  Use a hostname you manage in Cloudflare
 npx devhop --help            Show help message
 npx devhop --version         Show version
 npx devhop --doctor          Print diagnostics for bug reports
 ```
+
+### Use your own hostname
+
+```bash
+npx devhop 3000 --hostname demo.example.com
+```
+
+Set `DEVHOP_CLOUDFLARE_API_TOKEN` in your environment with **Cloudflare Tunnel
+Write** on the account and **Zone Read** and **DNS Write** on the zone. A token
+can cover several zones. devhop uses the most specific active Cloudflare zone
+visible to the token and creates the tunnel in that zone's account.
+
+Choose a hostname without an existing address or CNAME record, covered by an
+active Cloudflare edge certificate. Universal SSL on a full DNS setup covers
+the zone apex and first-level subdomains. Deeper names need their own coverage.
+[Cloudflare certificate coverage](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/).
+
+devhop creates a named tunnel and a proxied CNAME to its
+`<tunnel-id>.cfargotunnel.com` address, then removes both on a normal exit
+or Ctrl+C. If the machine or process is stopped abruptly, check Cloudflare
+for leftover resources. Omit `--hostname` to use a quick tunnel.
 
 ### JSON events for agents and scripts
 
@@ -106,7 +128,7 @@ npx devhop --doctor          Print diagnostics for bug reports
 | `allocated` | The public URL is known | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol` |
 | `edge_connected` | cloudflared reports an edge location | `location` |
 | `preview_status` | The HTTPS check fails or its startup deadline passes | `url`, `status`, `reason`, `httpStatus` (when available) |
-| `ready` | The preview responds over HTTPS from this machine | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol`, `edgeReady` |
+| `ready` | The preview responds over HTTPS from this machine | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol`, `edgeReady`, `hostnameSource` (`quick` or `custom`) |
 | `reconnecting` | The tunnel is retrying | `attempt` |
 | `error` | Before exiting non-zero | `code`, `message` |
 | `closed` | After Ctrl+C or SIGTERM | none |
@@ -115,12 +137,12 @@ npx devhop --doctor          Print diagnostics for bug reports
 Wait for `ready` before sharing the URL. Its `edgeReady` field is `true`. After about one minute, a pending check reports `preview_status` with `status: "timeout"` and a reason of `dns`, `http` (a 5xx response), or `connection`. The tunnel stays up at the same URL and devhop keeps checking it. `--wait-ready` delays the terminal QR code until the preview responds. In JSON mode, scripts can use `ready` and `preview_status` with or without the flag.
 
 ```json
-{"event":"ready","url":"https://example.trycloudflare.com","inspectUrl":"https://example.trycloudflare.com/__devhop/inspect","target":"http://127.0.0.1:3000","port":3000,"host":"127.0.0.1","protocol":"http:","edgeReady":true}
+{"event":"ready","url":"https://example.trycloudflare.com","inspectUrl":"https://example.trycloudflare.com/__devhop/inspect","target":"http://127.0.0.1:3000","port":3000,"host":"127.0.0.1","protocol":"http:","edgeReady":true,"hostnameSource":"quick"}
 {"event":"reconnecting","attempt":1}
 {"event":"error","code":"NO_DEV_SERVER","message":"No active dev server detected on standard dev ports. Pass a port, e.g. npx devhop 3000."}
 ```
 
-Error codes: `INVALID_ARGUMENT`, `INVALID_TARGET`, `NO_DEV_SERVER`, `CLOUDFLARED_INSTALL_FAILED`, `PROXY_START_FAILED`, `TUNNEL_START_FAILED`, `TUNNEL_EXITED`, `UNCAUGHT`. Machine-readable summary: [`llms.txt`](./llms.txt).
+Error codes: `INVALID_ARGUMENT`, `INVALID_TARGET`, `NO_DEV_SERVER`, `CLOUDFLARED_INSTALL_FAILED`, `PROXY_START_FAILED`, `TUNNEL_START_FAILED`, `TUNNEL_EXITED`, `UNCAUGHT`, `CLOUDFLARE_TOKEN_REQUIRED`, `CLOUDFLARE_PERMISSIONS`, `CLOUDFLARE_SETUP_FAILED`, `CLOUDFLARE_CLEANUP_FAILED`. Machine-readable summary: [`llms.txt`](./llms.txt).
 
 ### cloudflared
 

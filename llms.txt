@@ -1,5 +1,5 @@
 # devhop
-> Zero-config CLI that puts a local web dev server on a phone: a Cloudflare quick tunnel for trusted HTTPS plus a small proxy so dev servers accept the tunnel host. Hot reload, mic and camera access, and a terminal QR code.
+> CLI that puts a local web dev server on a phone: a Cloudflare tunnel for trusted HTTPS plus a small proxy so dev servers accept the tunnel host. Hot reload, mic and camera access, and a terminal QR code.
 
 - CLI: `npx devhop [target]` (Node.js 20 or newer)
 - Repo: https://github.com/fullstacked-labs/devhop
@@ -23,7 +23,8 @@ Checked nightly in CI (page loads and hot reload works through the tunnel, and t
 - `npx devhop --doctor` (add `--json` for a `doctor` event) prints diagnostics to paste into bug reports.
 - Corporate firewall bypass: `--http2` routes the tunnel over HTTP/2 (TCP 443) when UDP/QUIC is blocked.
 - cloudflared is downloaded once, pinned and checked against a SHA-256; set `DEVHOP_CLOUDFLARED=/path/to/cloudflared` to use your own binary.
-- No account or signup.
+- Quick tunnels need no account. `npx devhop 3000 --hostname demo.example.com` uses a named tunnel and temporary proxied CNAME in Cloudflare. Set `DEVHOP_CLOUDFLARE_API_TOKEN` with account Cloudflare Tunnel Write, zone Zone Read, and zone DNS Write. A token can cover several zones. devhop uses the most specific active zone visible to the token and its owning account. The hostname needs an active edge certificate. devhop removes the tunnel and its CNAME on a normal exit.
+- `ready.hostnameSource` is `quick` or `custom`. Named setup can report `CLOUDFLARE_TOKEN_REQUIRED`, `CLOUDFLARE_PERMISSIONS`, or `CLOUDFLARE_SETUP_FAILED`. If teardown reports `CLOUDFLARE_CLEANUP_FAILED`, check the hostname's DNS record and tunnel in Cloudflare.
 
 ## Limits
 Quick tunnels are for testing: URLs are public and change every run, Server-Sent Events are not supported, and Cloudflare caps concurrent requests.

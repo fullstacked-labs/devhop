@@ -14,6 +14,7 @@ ${pc.bold('Usage:')}
   ${pc.green('npx devhop <target> --json')}   Output tunnel metadata as JSON (for agents)
   ${pc.green('npx devhop <target> --http2')}  Use HTTP/2 transport (corporate firewall bypass)
   ${pc.green('npx devhop <target> --wait-ready')}  Wait for the preview before showing the QR code
+  ${pc.green('npx devhop <target> --hostname <name>')}  Use a hostname you manage in Cloudflare
   ${pc.green('npx devhop --help')}            Show this help message
   ${pc.green('npx devhop --version')}         Show version
   ${pc.green('npx devhop --doctor')}          Print diagnostics for bug reports
