@@ -1,3 +1,14 @@
 ---
+if (Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  if (form.get('message') !== 'hello') {
+    return new Response('Unexpected form data', { status: 400 });
+  }
+  return Astro.redirect('/', 303);
+}
 ---
 <h1>Hello devhop</h1>
+<form method="post">
+  <input name="message" value="hello" />
+  <button>Submit</button>
+</form>

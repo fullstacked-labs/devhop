@@ -41,53 +41,49 @@ test('Inspector page is served by devhop while app responses stay byte-identical
   assert.deepStrictEqual(Buffer.from(await appResponse.arrayBuffer()), payload);
 });
 
-test('Proxy rewrites request headers (Host, Origin, Referer, x-forwarded-proto, sec-fetch-site)', async (t) => {
-  const backendPort = await findFreePort();
-  const proxyPort = await findFreePort();
-
-  let capturedHeaders = null;
-
-  // 1. Mock dev server
-  const backend = http.createServer((req, res) => {
-    capturedHeaders = req.headers;
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
-  });
-
-  await new Promise((r) => backend.listen(backendPort, '127.0.0.1', r));
-
-  // 2. DevHop masquerade proxy
-  const { server: proxyServer } = createMasqueradeProxy({
-    targetPort: backendPort,
-    getPublicUrl: () => 'https://mock.trycloudflare.com'
-  });
-
-  await new Promise((r) => proxyServer.listen(proxyPort, '127.0.0.1', r));
-
-  t.after(() => {
-    backend.close();
-    proxyServer.close();
-  });
-
-  // 3. Client sends request mimicking external Cloudflare tunnel
-  await fetch(`http://127.0.0.1:${proxyPort}/api/test`, {
-    headers: {
-      Host: 'mock.trycloudflare.com',
-      Origin: 'https://mock.trycloudflare.com',
-      Referer: 'https://mock.trycloudflare.com/settings',
-      'Sec-Fetch-Site': 'cross-site'
+for (const targetProtocol of ['http:', 'https:']) {
+  test(`Proxy rewrites request headers for a ${targetProtocol}// target`, async (t) => {
+    const echoHeaders = (req, res) => res.end(JSON.stringify(req.headers));
+    let backend;
+    if (targetProtocol === 'https:') {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devhop-headers-'));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const key = path.join(dir, 'key.pem');
+      const cert = path.join(dir, 'cert.pem');
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=localhost'], { stdio: 'ignore' });
+      backend = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, echoHeaders);
+    } else {
+      backend = http.createServer(echoHeaders);
     }
-  });
 
-  assert.ok(capturedHeaders, 'Backend should have received request');
-  assert.strictEqual(capturedHeaders.host, `localhost:${backendPort}`, 'Host must be masqueraded to localhost:<port>');
-  assert.strictEqual(capturedHeaders.origin, `https://localhost:${backendPort}`, 'Origin must match https protocol');
-  assert.strictEqual(capturedHeaders.referer, `https://localhost:${backendPort}/`, 'Referer must be masqueraded to https://localhost:<port>/');
-  assert.strictEqual(capturedHeaders['sec-fetch-site'], 'same-origin', 'sec-fetch-site must be normalized to same-origin');
-  assert.strictEqual(capturedHeaders['x-forwarded-proto'], 'https', 'x-forwarded-proto must be https');
-  assert.strictEqual(capturedHeaders['x-forwarded-ssl'], 'on', 'x-forwarded-ssl must be on');
-  assert.strictEqual(capturedHeaders['x-forwarded-host'], `localhost:${backendPort}`, 'x-forwarded-host must be localhost:<port>');
-});
+    await new Promise((resolve) => backend.listen(0, '127.0.0.1', resolve));
+    t.after(() => backend.close());
+    const backendPort = backend.address().port;
+    const { server: proxy } = createMasqueradeProxy({ targetPort: backendPort, targetProtocol });
+    await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    t.after(() => proxy.close());
+
+    const response = await fetch(`http://127.0.0.1:${proxy.address().port}/api/test`, {
+      headers: {
+        Host: 'mock.trycloudflare.com',
+        Origin: 'https://mock.trycloudflare.com',
+        Referer: 'https://mock.trycloudflare.com/settings?tab=profile',
+        'Sec-Fetch-Site': 'cross-site'
+      }
+    });
+    assert.strictEqual(response.status, 200);
+    const headers = await response.json();
+    const localOrigin = `${targetProtocol}//localhost:${backendPort}`;
+    assert.strictEqual(headers.host, `localhost:${backendPort}`);
+    assert.strictEqual(headers.origin, localOrigin);
+    assert.strictEqual(headers.referer, `${localOrigin}/settings?tab=profile`);
+    assert.strictEqual(headers['sec-fetch-site'], 'same-origin');
+    assert.strictEqual(headers['x-forwarded-proto'], 'https');
+    assert.strictEqual(headers['x-forwarded-ssl'], 'on');
+    assert.strictEqual(headers['x-forwarded-host'], `localhost:${backendPort}`);
+  });
+}
 
 test('Proxy rewrites both http:// and https:// Location headers in redirects', async (t) => {
   const backendPort = await findFreePort();

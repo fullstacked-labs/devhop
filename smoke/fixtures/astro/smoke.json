@@ -14,6 +14,7 @@
     "--ignore-lock"
   ],
   "readyPath": "/",
+  "form": { "path": "/", "body": "message=hello" },
   "readyTimeoutMs": 60000,
   "hmr": {
     "tokenFrom": {
