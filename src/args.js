@@ -1,7 +1,7 @@
 import { parseTarget } from './port.js';
 
 // Options that apply to a normal run; --help/--version/--doctor pick a mode instead.
-const RUN_OPTIONS = ['--json', '--no-qr', '--http2'];
+const RUN_OPTIONS = ['--json', '--no-qr', '--http2', '--wait-ready'];
 const MODE_OPTIONS = ['--doctor', '--help', '--version'];
 
 const GATEWAY_MESSAGE = '--gateway is not available in this build; the relay transport is quarantined under experimental/gateway/.';
@@ -12,7 +12,7 @@ const GATEWAY_MESSAGE = '--gateway is not available in this build; the relay tra
  *
  * @param {string[]} args
  * @returns {{ mode: 'help' | 'version' | 'doctor', json: boolean }
- *   | { mode: 'run', json: boolean, qr: boolean, protocol: 'http2' | undefined, target: { port: number, host: string, protocol: string } | null }
+ *   | { mode: 'run', json: boolean, qr: boolean, waitReady: boolean, protocol: 'http2' | undefined, target: { port: number, host: string, protocol: string } | null }
  *   | { json: boolean, error: { code: string, message: string, hint?: string } }}
  */
 export function parseArgs(args) {
@@ -72,6 +72,7 @@ export function parseArgs(args) {
     mode: 'run',
     json,
     qr: !args.includes('--no-qr') && !json,
+    waitReady: args.includes('--wait-ready'),
     protocol: args.includes('--http2') ? 'http2' : undefined,
     target,
   };

@@ -42,7 +42,7 @@ npx devhop [port]
 
 ## Your agent built it. Now see it on your phone.
 
-Ask your coding agent "show me this on my phone". It runs `npx devhop --json`, reads the URL from the first event, and hands it back. You scan it, and the page hot-reloads while the agent keeps editing.
+Ask your coding agent "show me this on my phone". It runs `npx devhop --json`, reads the URL from the `ready` event, and hands it back. You scan it, and the page hot-reloads while the agent keeps editing.
 
 The skill is at [`skills/devhop/SKILL.md`](./skills/devhop/SKILL.md), and the [JSON events](#json-events-for-agents-and-scripts) are below.
 
@@ -91,6 +91,7 @@ npx devhop [target]          Expose port, host:port, or URL with QR code
 npx devhop [target] --no-qr  Expose target without printing QR code
 npx devhop [target] --json   Output tunnel JSON (for AI agents & scripts)
 npx devhop [target] --http2  Route tunnel over HTTP/2 (corporate firewall bypass)
+npx devhop [target] --wait-ready  Show the URL now and wait to print its QR code
 npx devhop --help            Show help message
 npx devhop --version         Show version
 npx devhop --doctor          Print diagnostics for bug reports
@@ -102,13 +103,16 @@ npx devhop --doctor          Print diagnostics for bug reports
 
 | `event` | When | Fields |
 | --- | --- | --- |
-| `ready` | The public URL is known | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol`, `edgeReady` |
+| `allocated` | The public URL is known | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol` |
+| `edge_connected` | cloudflared reports an edge location | `location` |
+| `preview_status` | The HTTPS check fails or its startup deadline passes | `url`, `status`, `reason`, `httpStatus` (when available) |
+| `ready` | The preview responds over HTTPS from this machine | `url`, `inspectUrl`, `target`, `port`, `host`, `protocol`, `edgeReady` |
 | `reconnecting` | The tunnel is retrying | `attempt` |
 | `error` | Before exiting non-zero | `code`, `message` |
 | `closed` | After Ctrl+C or SIGTERM | none |
 | `doctor` | `npx devhop --doctor --json` | `devhop`, `node`, `platform`, `arch`, `cloudflared`, `devPorts`, `cacheDir` |
 
-`edgeReady` is `false` when Cloudflare hadn't answered after 20 seconds. The URL is still valid; reload after a few seconds.
+Wait for `ready` before sharing the URL. Its `edgeReady` field is `true`. After about one minute, a pending check reports `preview_status` with `status: "timeout"` and a reason of `dns`, `http` (a 5xx response), or `connection`. The tunnel stays up at the same URL and devhop keeps checking it. `--wait-ready` delays the terminal QR code until the preview responds. In JSON mode, scripts can use `ready` and `preview_status` with or without the flag.
 
 ```json
 {"event":"ready","url":"https://example.trycloudflare.com","inspectUrl":"https://example.trycloudflare.com/__devhop/inspect","target":"http://127.0.0.1:3000","port":3000,"host":"127.0.0.1","protocol":"http:","edgeReady":true}

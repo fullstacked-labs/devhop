@@ -766,9 +766,7 @@ Things found while fixing the items above. Newest last.
 - `startTunnel().close()` now returns a promise that resolves when cloudflared
   has exited (SIGTERM, then SIGKILL after 500 ms). `quit()` awaits it, so a
   SIGTERM to devhop takes about half a second when cloudflared ignores SIGTERM.
-  The `uncaughtException` and `onError` paths still call `cleanup()` and exit
-  without awaiting it, so a crash can still leave a SIGTERM-ignoring
-  cloudflared behind.
+  The `uncaughtException` and `onError` paths also await cleanup before exiting.
 - The `closed` JSON event moved after the wait, so it now means cloudflared is
   gone. The "Tunnel disconnected" line still prints when the signal arrives.
 - Ctrl+C in a terminal also delivers SIGINT to cloudflared directly (same

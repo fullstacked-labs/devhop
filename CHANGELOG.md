@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- JSON reports a preview as `ready` after a local HTTPS probe gets a response below 500. The allocated URL stays the same while DNS or the dev server catches up.
+
+### Added
+- `--wait-ready` waits to print the QR code until the preview responds.
+
 ## 0.3.0
 
 ### Fixed
