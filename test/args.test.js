@@ -65,3 +65,22 @@ test('parseArgs rejects the quarantined --gateway flag in both spellings', () =>
     assert.equal(parseArgs(args).error.code, 'GATEWAY_UNAVAILABLE', args.join(' '));
   }
 });
+
+test('parseArgs consumes and normalizes the hostname separately from the target', () => {
+  const parsed = parseArgs(['--hostname', 'Demo.Example.com.', '3000', '--http2']);
+  assert.equal(parsed.hostname, 'demo.example.com');
+  assert.equal(parsed.target.port, 3000);
+  assert.equal(parsed.protocol, 'http2');
+  assert.equal(parseArgs(['--hostname=demo.example.com']).hostname, 'demo.example.com');
+});
+
+test('parseArgs rejects missing, duplicate and invalid hostnames', () => {
+  for (const args of [
+    ['--hostname'], ['--hostname', '--no-qr'], ['--hostname='],
+    ['--hostname', 'https://demo.example.com'], ['--hostname', 'demo.example.com:443'],
+    ['--hostname', '127.0.0.1'], ['--hostname', '*.example.com'],
+    ['--hostname', 'localhost'], ['--hostname=one.example.com', '--hostname=two.example.com'],
+  ]) {
+    assert.equal(parseArgs(args).error?.code, 'INVALID_ARGUMENT', args.join(' '));
+  }
+});

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { getBinPath } from './tunnel.js';
+import { cloudflaredEnv, getBinPath } from './tunnel.js';
 import { detectDevPorts } from './port.js';
 
 const { version: VERSION } = createRequire(import.meta.url)('../package.json');
@@ -12,7 +12,7 @@ const { version: VERSION } = createRequire(import.meta.url)('../package.json');
 const tildify = (s) => s.split(os.homedir()).join('~');
 
 function cloudflaredVersion(binPath) {
-  const result = spawnSync(binPath, ['--version'], { timeout: 5000, encoding: 'utf8' });
+  const result = spawnSync(binPath, ['--version'], { timeout: 5000, encoding: 'utf8', env: cloudflaredEnv() });
   const first = result.stdout?.split('\n')[0]?.trim();
   return first ? tildify(first) : null;
 }

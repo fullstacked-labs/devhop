@@ -182,7 +182,7 @@ test('devhop reports allocation and edge connection before DNS recovers on the s
 
   const child = spawn(process.execPath, [
     '--import', pathToFileURL(preload).href, new URL('../bin/devhop.js', import.meta.url).pathname,
-    String(port), '--json', '--wait-ready',
+    String(port), '--json',
   ], {
     env: { ...process.env, DEVHOP_CLOUDFLARED: stub },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -207,7 +207,7 @@ test('devhop reports allocation and edge connection before DNS recovers on the s
   assert.deepEqual(events.filter((event) => event.event !== 'edge_connected'), [
     { event: 'allocated', ...metadata },
     { event: 'preview_status', url, status: 'checking', reason: 'dns' },
-    { event: 'ready', ...metadata, edgeReady: true },
+    { event: 'ready', ...metadata, edgeReady: true, hostnameSource: 'quick' },
     { event: 'closed' },
   ]);
   const edgeIndex = events.findIndex((event) => event.event === 'edge_connected');

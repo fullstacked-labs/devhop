@@ -7,6 +7,7 @@
 
 ### Added
 - `--wait-ready` waits to print the QR code until the preview responds.
+- `--hostname <name>` uses a named Cloudflare tunnel and a proxied CNAME from your zone. Set `DEVHOP_CLOUDFLARE_API_TOKEN` with Cloudflare Tunnel Write, Zone Read and DNS Write. devhop removes both resources at shutdown. JSON `ready` events include `hostnameSource` (`quick` or `custom`).
 
 ## 0.3.0
 

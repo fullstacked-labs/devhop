@@ -1,12 +1,14 @@
 import pc from 'picocolors';
 import { createMasqueradeProxy } from './proxy.js';
 import { detectDevPorts, urlHost } from './port.js';
-import { ensureBinary, startTunnel } from './tunnel.js';
+import { ensureBinary, startNamedTunnel, startTunnel } from './tunnel.js';
+import { API_TOKEN_ENV, REQUIRED_PERMISSIONS } from './cloudflare.js';
 import { watchPreview } from './edge.js';
 import { collectDiagnostics, formatDiagnostics } from './doctor.js';
 import { parseArgs } from './args.js';
 import { printHelp, displayDashboard } from './ui.js';
 import { createRequire } from 'node:module';
+import { debuglog } from 'node:util';
 
 const { version: VERSION } = createRequire(import.meta.url)('../package.json');
 
@@ -44,6 +46,24 @@ export async function run(args = []) {
   const emit = (obj) => { if (isJson) console.log(JSON.stringify(obj)); };
   const showQr = parsed.qr;
   const protocol = parsed.protocol;
+  const hostname = parsed.hostname;
+  const apiToken = hostname ? process.env[API_TOKEN_ENV]?.trim() : undefined;
+  if (hostname && !apiToken) {
+    fail({
+      json: isJson,
+      code: 'CLOUDFLARE_TOKEN_REQUIRED',
+      message: `Set ${API_TOKEN_ENV} with ${REQUIRED_PERMISSIONS} to use --hostname.`,
+      hint: 'Example: npx devhop 3000 --hostname demo.example.com',
+    });
+  }
+  if (hostname && debuglog('child_process').enabled) {
+    fail({
+      json: isJson,
+      code: 'INVALID_ARGUMENT',
+      message: 'Remove child_process from NODE_DEBUG before running with --hostname. Node logs child environments in that mode.',
+      hint: 'Example: env -u NODE_DEBUG npx devhop 3000 --hostname demo.example.com',
+    });
+  }
   let targetPort = null;
   let targetHost = '127.0.0.1';
   let targetProtocol = 'http:';
@@ -133,24 +153,36 @@ export async function run(args = []) {
   }
   let cleanedUp = false;
   let tunnelHandle = null;
-  let tunnelClosed = Promise.resolve();
+  let tunnelClosed = Promise.resolve(true);
 
   const cleanup = () => {
     if (cleanedUp) return tunnelClosed;
     cleanedUp = true;
     previewCheck.abort();
-    if (tunnelHandle) tunnelClosed = tunnelHandle.close();
+    if (tunnelHandle) {
+      tunnelClosed = tunnelHandle.close().then(() => true, (err) => {
+        const message = err.code === 'CLOUDFLARE_CLEANUP_FAILED' ? err.message
+          : 'Tunnel cleanup failed. Check the DNS record and tunnel in Cloudflare.';
+        emit({ event: 'error', code: 'CLOUDFLARE_CLEANUP_FAILED', message });
+        console.error(pc.red(`\n${message}`));
+        return false;
+      });
+    }
     try { server.close(); } catch (_) {}
-    if (!isJson) console.log(`\n${pc.yellow('✔')} Tunnel disconnected. Cleaned up.\n`);
+    const disconnected = () => console.log(`\n${pc.yellow('✔')} Tunnel disconnected. Cleaned up.\n`);
+    if (!isJson) {
+      if (hostname) tunnelClosed.then((removed) => { if (removed) disconnected(); });
+      else disconnected();
+    }
     return tunnelClosed;
   };
   // Exit only after cloudflared is gone: process.exit would cancel the SIGKILL
   // fallback, and a cloudflared that ignores SIGTERM would be left running.
   const quit = async () => {
     if (cleanedUp) return;
-    await cleanup();
-    emit({ event: 'closed' });
-    process.exit(0);
+    const removed = await cleanup();
+    if (removed) emit({ event: 'closed' });
+    process.exit(removed ? 0 : 1);
   };
   const renderDashboard = () => {
     const qr = showQr && (!parsed.waitReady || preview.status === 'ready');
@@ -161,13 +193,17 @@ export async function run(args = []) {
   }
   process.on('uncaughtException', async (err) => {
     if (cleanedUp) return;
-    emit({ event: 'error', code: 'UNCAUGHT', message: err.message });
-    console.error(pc.red(`\nUncaught error: ${err.message}`));
+    const message = hostname ? 'Unexpected error while running the named tunnel.' : err.message;
+    emit({ event: 'error', code: 'UNCAUGHT', message });
+    console.error(pc.red(`\nUncaught error: ${message}`));
     await cleanup();
     process.exit(1);
   });
   process.on('exit', cleanup);
-  tunnelHandle = startTunnel({
+  const start = hostname ? startNamedTunnel : startTunnel;
+  tunnelHandle = start({
+    hostname,
+    apiToken,
     localPort: proxyPort,
     binPath,
     protocol,
@@ -196,7 +232,7 @@ export async function run(args = []) {
       for await (const update of watchPreview(url, { signal: previewCheck.signal })) {
         preview = update;
         if (update.status === 'ready') {
-          emit({ event: 'ready', ...metadata, edgeReady: true });
+          emit({ event: 'ready', ...metadata, edgeReady: true, hostnameSource: hostname ? 'custom' : 'quick' });
         } else {
           emit({ event: 'preview_status', url, ...update });
         }
@@ -209,12 +245,12 @@ export async function run(args = []) {
     },
     onError: async (err) => {
       if (cleanedUp) return;
-      emit({ event: 'error', code: 'TUNNEL_START_FAILED', message: err.message });
-      console.error(pc.red(`\nFailed to start cloudflared: ${err.message}`));
+      emit({ event: 'error', code: hostname ? err.code ?? 'TUNNEL_START_FAILED' : 'TUNNEL_START_FAILED', message: err.message });
+      console.error(pc.red(hostname ? `\n${err.message}` : `\nFailed to start cloudflared: ${err.message}`));
       await cleanup();
       process.exit(1);
     },
-    onClose: (code, details) => {
+    onClose: async (code, details) => {
       if (!cleanedUp) {
         const isError = (code !== 0 && code !== null) || (!details?.urlFound);
         if (isError) {
@@ -225,8 +261,9 @@ export async function run(args = []) {
             console.error(pc.dim(details.recentOutput.split('\n').map((l) => '  > ' + l).join('\n')));
           }
         }
-        cleanup();
-        process.exit(typeof code === 'number' && code !== 0 ? code : (isError ? 1 : 0));
+        const closing = cleanup();
+        const removed = !hostname || await closing;
+        process.exit(typeof code === 'number' && code !== 0 ? code : (isError || !removed ? 1 : 0));
       }
     }
   });
