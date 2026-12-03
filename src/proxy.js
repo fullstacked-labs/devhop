@@ -89,6 +89,7 @@ export function createMasqueradeProxy({
   // A wildcard bind address is not connectable everywhere; its loopback is.
   const normalizedHost = { '0.0.0.0': '127.0.0.1', '::': '::1' }[targetHost] ?? targetHost;
   const upstreamIsHttps = targetProtocol === 'https:';
+  const localOrigin = `${upstreamIsHttps ? 'https' : 'http'}://localhost:${targetPort}`;
 
   function masqueradeRequestHeaders(req) {
     const headers = { ...req.headers };
@@ -99,14 +100,18 @@ export function createMasqueradeProxy({
     headers['x-forwarded-proto'] = 'https';
     headers['x-forwarded-ssl'] = 'on';
 
-    // 2. Align Origin with https protocol (prevents Next.js cross-origin rejections)
+    // Frameworks can compare Origin with the upstream URL, including its scheme.
     if (headers.origin) {
-      headers.origin = `https://localhost:${targetPort}`;
+      headers.origin = localOrigin;
     }
 
-    // 3. Align Referer with https protocol
     if (headers.referer) {
-      headers.referer = `https://localhost:${targetPort}/`;
+      try {
+        const referer = new URL(headers.referer);
+        headers.referer = localOrigin + referer.pathname + referer.search;
+      } catch {
+        headers.referer = localOrigin + '/';
+      }
     }
 
     // 4. Normalize sec-fetch-site to same-origin

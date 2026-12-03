@@ -17,6 +17,7 @@ and at least one direct check failed.
 | `page` | `GET /` returns 200 and no "not allowed" / "Blocked request" text |
 | `hmr` | the HMR WebSocket upgrade returns `101` |
 | `update` | (proxied only) editing the source file sends a message matching `updatePattern` within 30 s |
+| `form` | (fixtures with `form` configured) form POSTs with and without `Sec-Fetch-Site` return 200 or 303 |
 
 `smoke.json` may list `warm` paths: requested once before the edit, so Vite has served the module that changes.
 

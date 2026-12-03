@@ -21,15 +21,16 @@ const tunnelHeaders = {
   'X-Forwarded-For': '203.0.113.7',
 };
 
-function get(port, urlPath, headers = {}) {
+function request(port, urlPath, headers = {}, { method = 'GET', body } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.get({ host: '127.0.0.1', port, path: urlPath, headers }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path: urlPath, headers, method }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
     });
-    req.setTimeout(15000, () => req.destroy(new Error(`GET ${urlPath} timed out`)));
+    req.setTimeout(15000, () => req.destroy(new Error(`${method} ${urlPath} timed out`)));
     req.on('error', reject);
+    req.end(body);
   });
 }
 
@@ -39,7 +40,7 @@ async function waitReady(port, spec, child) {
     if (child.exitCode !== null) throw new Error(`dev server exited early (code ${child.exitCode})`);
     try {
       // Nuxt answers 503 with a "Starting Nuxt..." page until the app is built.
-      if ((await get(port, spec.readyPath)).status !== 503) return;
+      if ((await request(port, spec.readyPath)).status !== 503) return;
     } catch (_) {}
     await sleep(500);
   }
@@ -51,7 +52,7 @@ async function checkMode(port, spec, { keepSocket }) {
   let socket = null;
 
   try {
-    const page = await get(port, spec.readyPath, tunnelHeaders);
+    const page = await request(port, spec.readyPath, tunnelHeaders);
     result.pageStatus = page.status;
     const blocked = page.body.split('\n').find((line) => BLOCKED.test(line));
     result.page = page.status === 200 && !blocked;
@@ -60,10 +61,31 @@ async function checkMode(port, spec, { keepSocket }) {
     result.pageError = err.message;
   }
 
+  if (spec.form) {
+    const { path, body } = spec.form;
+    const formHeaders = {
+      ...tunnelHeaders,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Length': Buffer.byteLength(body),
+    };
+    try {
+      const options = { method: 'POST', body };
+      const form = await request(port, path, { ...formHeaders, 'Sec-Fetch-Site': 'same-origin' }, options);
+      result.formStatus = form.status;
+      // Astro falls back to comparing Origin when the client omits Sec-Fetch-Site.
+      const originForm = await request(port, path, formHeaders, options);
+      result.formOriginStatus = originForm.status;
+      result.form = [form.status, originForm.status].every((status) => status === 200 || status === 303);
+    } catch (err) {
+      result.form = false;
+      result.formError = err.message;
+    }
+  }
+
   try {
     let token = '';
     if (spec.hmr.tokenFrom) {
-      const res = await get(port, spec.hmr.tokenFrom.path, tunnelHeaders);
+      const res = await request(port, spec.hmr.tokenFrom.path, tunnelHeaders);
       const match = res.status === 200 && res.body.match(new RegExp(spec.hmr.tokenFrom.regex));
       if (!match) {
         result.hmrStatus = `token fetch failed (HTTP ${res.status})`;
@@ -100,7 +122,7 @@ async function checkUpdate(spec, fixtureDir, upgrade, port) {
   try {
     // No browser is loading modules, so request the ones the edit touches;
     // Vite only sends updates for modules it has served.
-    for (const warmPath of spec.warm ?? []) await get(port, warmPath).catch(() => {});
+    for (const warmPath of spec.warm ?? []) await request(port, warmPath).catch(() => {});
     await sleep(1500);
     collecting = true;
     fs.writeFileSync(file, original.replace(spec.edit.from, spec.edit.to));
@@ -188,7 +210,8 @@ try {
     direct: direct.result,
     proxied: proxied.result,
     update,
-    ok: proxied.result.page && proxied.result.hmr && update && (!direct.result.page || !direct.result.hmr),
+    ok: proxied.result.page && proxied.result.hmr && (!spec.form || proxied.result.form)
+      && update && (!direct.result.page || !direct.result.hmr),
   });
   if (direct.result.page && direct.result.hmr) {
     console.error(`${name}: both direct checks passed, so devhop is not needed for this framework and the claim would be false.`);
@@ -207,6 +230,11 @@ const mark = (pass) => (pass ? 'PASS' : 'FAIL');
 if (report.direct) {
   console.error(`${name}: direct   page ${mark(report.direct.page)}  hmr ${mark(report.direct.hmr)}`);
   console.error(`${name}: proxied  page ${mark(report.proxied.page)}  hmr ${mark(report.proxied.hmr)}  update ${mark(report.update)}`);
+  if (spec.form) {
+    const form = report.proxied;
+    const status = form.formError ?? `HTTP ${form.formStatus} with Sec-Fetch-Site, HTTP ${form.formOriginStatus} without`;
+    console.error(`${name}: form POST ${mark(form.form)} (${status})`);
+  }
 }
 if (report.error) console.error(`${name}: ${report.error}`);
 console.error(`${name}: ${report.ok ? 'ok' : 'FAILED'} in ${report.durationMs} ms`);
