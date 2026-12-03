@@ -20,29 +20,6 @@ function killAll() {
   }
 }
 
-// DNS and the Cloudflare edge can lag behind the "ready" event (a fresh tunnel
-// answers 530 for a few seconds), so retry network errors and 5xx for a while.
-async function fetchWithRetries(url, { timeoutMs = 60000 } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  let last;
-  let serverErrors = 0;
-  let networkErrors = 0;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url);
-      const result = { status: res.status, body: await res.text(), serverErrors, networkErrors };
-      if (result.status < 500) return result;
-      serverErrors += 1;
-      last = new Error(`HTTP ${result.status}`);
-    } catch (err) {
-      networkErrors += 1;
-      last = err;
-    }
-    await sleep(2000);
-  }
-  throw new Error(`could not fetch ${url}: ${last?.message}`);
-}
-
 async function main() {
   const port = await findFreePort();
   spawnChild('node', ['smoke/fixtures/stub/server.js', String(port)]);
@@ -58,7 +35,7 @@ async function main() {
   });
 
   const ready = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('no "ready" event within 60 s')), 60000);
+    const timer = setTimeout(() => reject(new Error('no "ready" event within 120 s')), 120000);
     onEvent = (event) => {
       if (event.event === 'ready') {
         clearTimeout(timer);
@@ -73,14 +50,13 @@ async function main() {
   if (typeof ready.edgeReady !== 'boolean') throw new Error('ready event has no edgeReady field');
   console.log(`edgeReady: ${ready.edgeReady}`);
 
-  const page = await fetchWithRetries(ready.url);
-  console.log(`after ready: ${page.serverErrors} 5xx, ${page.networkErrors} network errors`);
-  if (page.status !== 200 || /not allowed/i.test(page.body)) {
+  const page = await fetch(ready.url, { signal: AbortSignal.timeout(8000) });
+  if (page.status !== 200 || /not allowed/i.test(await page.text())) {
     throw new Error(`GET ${ready.url} returned ${page.status}`);
   }
 
-  const inspect = await fetchWithRetries(ready.inspectUrl);
-  if (inspect.status !== 200 || !inspect.body.includes('devhop inspector')) {
+  const inspect = await fetch(ready.inspectUrl, { signal: AbortSignal.timeout(8000) });
+  if (inspect.status !== 200 || !(await inspect.text()).includes('devhop inspector')) {
     throw new Error(`GET ${ready.inspectUrl} returned ${inspect.status} without the inspector page`);
   }
 

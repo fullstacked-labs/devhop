@@ -2,7 +2,7 @@ import pc from 'picocolors';
 import { createMasqueradeProxy } from './proxy.js';
 import { detectDevPorts, urlHost } from './port.js';
 import { ensureBinary, startTunnel } from './tunnel.js';
-import { waitForEdge } from './edge.js';
+import { watchPreview } from './edge.js';
 import { collectDiagnostics, formatDiagnostics } from './doctor.js';
 import { parseArgs } from './args.js';
 import { printHelp, displayDashboard } from './ui.js';
@@ -96,8 +96,8 @@ export async function run(args = []) {
 
   let publicUrl = null;
   let edgeLocation = null;
-  let edgeSlow = false;
-  let announced = false;
+  let preview = null;
+  const previewCheck = new AbortController();
 
   // Create reverse proxy with header masquerade & response rewriting
   const { server } = createMasqueradeProxy({
@@ -138,6 +138,7 @@ export async function run(args = []) {
   const cleanup = () => {
     if (cleanedUp) return tunnelClosed;
     cleanedUp = true;
+    previewCheck.abort();
     if (tunnelHandle) tunnelClosed = tunnelHandle.close();
     try { server.close(); } catch (_) {}
     if (!isJson) console.log(`\n${pc.yellow('✔')} Tunnel disconnected. Cleaned up.\n`);
@@ -151,7 +152,8 @@ export async function run(args = []) {
     process.exit(0);
   };
   const renderDashboard = () => {
-    displayDashboard(publicUrl, targetPort, targetHost, targetProtocol, showQr, edgeLocation, edgeSlow);
+    const qr = showQr && (!parsed.waitReady || preview.status === 'ready');
+    displayDashboard(publicUrl, targetPort, targetHost, targetProtocol, qr, edgeLocation, preview);
   };
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) {
     process.on(sig, quit);
@@ -163,14 +165,6 @@ export async function run(args = []) {
     process.exit(1);
   });
   process.on('exit', cleanup);
-  const announce = (url, edgeReady) => {
-    announced = true;
-    if (isJson) {
-      emit({ event: 'ready', url, inspectUrl: `${url}/__devhop/inspect`, target: `${targetProtocol === 'https:' ? 'https' : 'http'}://${urlHost(targetHost)}:${targetPort}`, port: targetPort, host: targetHost, protocol: targetProtocol, ...(edgeReady !== undefined && { edgeReady }) });
-    } else {
-      renderDashboard();
-    }
-  };
   tunnelHandle = startTunnel({
     localPort: proxyPort,
     binPath,
@@ -178,18 +172,24 @@ export async function run(args = []) {
     onLocation: (loc) => {
       if (loc !== edgeLocation) {
         edgeLocation = loc;
-        if (announced && !isJson) renderDashboard();
+        emit({ event: 'edge_connected', location: loc });
+        if (publicUrl && !isJson) renderDashboard();
       }
     },
-    // A fresh quick tunnel answers 530 for a few seconds after cloudflared
-    // prints its URL; announcing earlier sends the first scan to an error page.
     onUrl: async (url) => {
       publicUrl = url;
-      if (!isJson) console.log(pc.dim('  Waiting for Cloudflare edge...'));
-      const edge = await waitForEdge(url);
-      if (cleanedUp) return;
-      edgeSlow = !edge.ready;
-      announce(url, edge.ready);
+      preview = { status: 'checking' };
+      emit({ event: 'allocated', url });
+      if (!isJson) renderDashboard();
+      for await (const update of watchPreview(url, { signal: previewCheck.signal })) {
+        preview = update;
+        if (update.status === 'ready') {
+          emit({ event: 'ready', url, inspectUrl: `${url}/__devhop/inspect`, target: `${targetProtocol}//${urlHost(targetHost)}:${targetPort}`, port: targetPort, host: targetHost, protocol: targetProtocol, edgeReady: true });
+        } else {
+          emit({ event: 'preview_status', url, ...update });
+        }
+        if (!isJson) renderDashboard();
+      }
     },
     onRetry: (attempt) => {
       emit({ event: 'reconnecting', attempt });

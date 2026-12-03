@@ -18,7 +18,8 @@ Checked nightly in CI (page loads and hot reload works through the tunnel, and t
 - Upstream HTTPS certificates are not verified, so self-signed certificates work. A wrong scheme returns `502` with a hint to retry using the matching URL scheme.
 - Prints a compact terminal QR code (`--no-qr` to skip).
 - Mobile inspector: `https://<tunnel>/__devhop/inspect` provides an app preview iframe, a one-tap Eruda bookmarklet, and Vite/Next.js bundler recipes.
-- Agent-ready: `--json` prints one JSON event per line on stdout (`ready` with `url`, `inspectUrl` and `edgeReady`; `reconnecting`; `error` with a stable `code`; `closed`) so coding agents can act on failures.
+- Agent-ready: `--json` prints one JSON event per line on stdout. `allocated` carries the provisional `url`; `edge_connected` carries the edge `location`; `preview_status` reports `checking` or `timeout` and a `dns`, `http` or `connection` reason. Share the URL after `ready` (includes `url`, `inspectUrl` and `edgeReady: true`). The same URL stays active after a timeout and devhop continues checking. Other events are `reconnecting`, `error` (with a stable `code`), and `closed`.
+- `--wait-ready` shows the URL as soon as it is allocated and delays the terminal QR code until the local HTTPS check succeeds.
 - `npx devhop --doctor` (add `--json` for a `doctor` event) prints diagnostics to paste into bug reports.
 - Corporate firewall bypass: `--http2` routes the tunnel over HTTP/2 (TCP 443) when UDP/QUIC is blocked.
 - cloudflared is downloaded once, pinned and checked against a SHA-256; set `DEVHOP_CLOUDFLARED=/path/to/cloudflared` to use your own binary.

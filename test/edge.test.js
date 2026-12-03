@@ -1,46 +1,60 @@
-import { describe, it } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { waitForEdge } from '../src/edge.js';
+import { watchPreview } from '../src/edge.js';
 
 const url = 'https://example.trycloudflare.com';
 
-describe('waitForEdge', () => {
-  it('is ready after the edge stops answering 5xx', async () => {
-    const statuses = [530, 530, 200];
-    const seen = [];
-    const result = await waitForEdge(url, {
-      intervalMs: 5,
-      fetchImpl: async (target) => {
-        seen.push(target);
-        return { status: statuses.shift() };
-      }
-    });
-    assert.equal(result.ready, true);
-    assert.equal(seen.length, 3);
-    assert.equal(seen[0], `${url}/__devhop/inspect`);
-  });
+async function updates(options) {
+  const results = [];
+  for await (const update of watchPreview(url, options)) results.push(update);
+  return results;
+}
 
-  it('gives up at the timeout without rejecting', async () => {
-    const result = await waitForEdge(url, {
-      timeoutMs: 60,
-      intervalMs: 10,
-      fetchImpl: async () => ({ status: 530 })
-    });
-    assert.equal(result.ready, false);
-    assert.ok(result.ms >= 40);
+test('reports local DNS failures separately from HTTP failures and keeps checking the URL', async () => {
+  const probes = [];
+  const results = await updates({
+    intervalMs: 1,
+    fetchImpl: async (target, options) => {
+      probes.push([target, options.redirect]);
+      if (probes.length <= 2) throw new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } });
+      return { status: probes.length === 3 ? 502 : 200 };
+    },
   });
+  assert.deepEqual(probes, Array.from({ length: 4 }, () => [url, 'manual']));
+  assert.deepEqual(results, [
+    { status: 'checking', reason: 'dns' },
+    { status: 'checking', reason: 'http', httpStatus: 502 },
+    { status: 'ready' },
+  ]);
+});
 
-  it('retries when a probe throws', async () => {
-    let calls = 0;
-    const result = await waitForEdge(url, {
-      intervalMs: 5,
-      fetchImpl: async () => {
-        calls += 1;
-        if (calls < 3) throw new Error('ENOTFOUND');
-        return { status: 404 };
+test('times out a stuck request and can recover after the startup deadline', async () => {
+  let probes = 0;
+  const results = await updates({
+    timeoutMs: 0,
+    intervalMs: 1,
+    lateIntervalMs: 1,
+    fetchImpl: async (_target, { signal }) => {
+      if (++probes === 1) {
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
       }
-    });
-    assert.equal(result.ready, true);
-    assert.equal(calls, 3);
+      return { status: 200 };
+    },
   });
+  assert.equal(probes, 2);
+  assert.deepEqual(results.at(-2), { status: 'timeout', reason: 'connection' });
+  assert.deepEqual(results.at(-1), { status: 'ready' });
+});
+
+test('aborting the readiness watcher cancels its next probe', async () => {
+  let probes = 0;
+  const controller = new AbortController();
+  for await (const update of watchPreview(url, {
+    signal: controller.signal,
+    fetchImpl: async () => { probes++; return { status: 530 }; },
+  })) {
+    assert.deepEqual(update, { status: 'checking', reason: 'http', httpStatus: 530 });
+    controller.abort();
+  }
+  assert.equal(probes, 1);
 });

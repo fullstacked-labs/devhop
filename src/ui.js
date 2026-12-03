@@ -13,6 +13,7 @@ ${pc.bold('Usage:')}
   ${pc.green('npx devhop <target> --no-qr')}  Expose without printing QR code
   ${pc.green('npx devhop <target> --json')}   Output tunnel metadata as JSON (for agents)
   ${pc.green('npx devhop <target> --http2')}  Use HTTP/2 transport (corporate firewall bypass)
+  ${pc.green('npx devhop <target> --wait-ready')}  Wait for the preview before showing the QR code
   ${pc.green('npx devhop --help')}            Show this help message
   ${pc.green('npx devhop --version')}         Show version
   ${pc.green('npx devhop --doctor')}          Print diagnostics for bug reports
@@ -26,7 +27,7 @@ ${pc.bold('Examples:')}
 `);
 }
 
-export function displayDashboard(url, targetPort, targetHost, targetProtocol, showQr, edgeLocation, edgeSlow) {
+export function displayDashboard(url, targetPort, targetHost, targetProtocol, showQr, edgeLocation, preview) {
   const scheme = targetProtocol === 'https:' ? 'https' : 'http';
   // Display-only: newer cloudflared reports IATA + connection index (e.g. ARN02);
   // humans only need the airport code.
@@ -38,14 +39,22 @@ export function displayDashboard(url, targetPort, targetHost, targetProtocol, sh
   console.log(`  ${pc.bold('Target:')}       ${pc.green(`${scheme}://${urlHost(targetHost)}:${targetPort}`)}`);
   console.log(`  ${pc.bold('Mobile URL:')}   ${pc.bold(pc.underline(pc.cyan(url)))}`);
   console.log(`  ${pc.yellow('⚠ Public link — anyone with it can open your dev server. Ctrl+C when done.')}`);
-  if (edgeSlow) {
-    console.log(`  ${pc.yellow("⚠ Cloudflare hasn't answered yet; if the page errors, wait a few seconds and reload.")}`);
-  }
   console.log('');
   if (edgeLocation) {
     console.log(`  ${pc.green('✔')} Connected to Cloudflare Edge [${iata}]`);
-    console.log('');
   }
+  if (preview.status === 'ready') {
+    console.log(`  ${pc.green('✔')} Preview reachable from this machine.`);
+  } else {
+    const detail = {
+      dns: 'The local resolver cannot resolve the hostname yet.',
+      http: `Preview returned HTTP ${preview.httpStatus}. Check that your dev server is responding.`,
+      connection: 'The HTTPS request failed.',
+    }[preview.reason];
+    const status = preview.status === 'timeout' ? 'Preview check timed out. Still checking this URL.' : 'Checking preview URL…';
+    console.log(`  ${pc.yellow(status)}${detail ? ' ' + detail : ''}`);
+  }
+  console.log('');
   if (showQr) {
     console.log(pc.dim('  Scan with your iPhone or Android camera:'));
     console.log('');

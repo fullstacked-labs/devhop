@@ -23,11 +23,12 @@ test('parseArgs reads options and the target for a normal run', () => {
     [['--json', '5173'], { json: true, qr: false, protocol: undefined, target: { port: 5173, host: '127.0.0.1', protocol: 'http:' } }],
     [['3000', '--no-qr'], { json: false, qr: false, protocol: undefined, target: { port: 3000, host: '127.0.0.1', protocol: 'http:' } }],
     [['3000', '--http2'], { json: false, qr: true, protocol: 'http2', target: { port: 3000, host: '127.0.0.1', protocol: 'http:' } }],
+    [['--wait-ready'], { json: false, qr: true, waitReady: true, protocol: undefined, target: null }],
     [['https://localhost:8443'], { json: false, qr: true, protocol: undefined, target: { port: 8443, host: 'localhost', protocol: 'https:' } }],
     [['[::1]:3000'], { json: false, qr: true, protocol: undefined, target: { port: 3000, host: '::1', protocol: 'http:' } }],
   ];
   for (const [args, expected] of cases) {
-    assert.deepEqual(parseArgs(args), { mode: 'run', ...expected }, args.join(' '));
+    assert.deepEqual(parseArgs(args), { mode: 'run', waitReady: false, ...expected }, args.join(' '));
   }
 });
 

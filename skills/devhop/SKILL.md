@@ -34,6 +34,7 @@ npx devhop http://localhost:5173    # or pass the URL the dev server printed
 npx devhop https://localhost:8443   # HTTPS dev server (self-signed is fine)
 npx devhop 3000 --json              # machine-readable output
 npx devhop 3000 --no-qr             # no QR code
+npx devhop 3000 --wait-ready        # show the QR code once the preview answers
 npx devhop 3000 --http2             # use when the tunnel fails on networks that block UDP/QUIC
 ```
 
@@ -43,10 +44,11 @@ npx devhop 3000 --http2             # use when the tunnel fails on networks that
    exactly as the dev server printed it.
 2. Run `npx devhop <port> --json` in the background. Stdout is one JSON object
    per line with an `event` field. Read lines until `event` is `"ready"`; it
-   carries `url`, `inspectUrl`, `target`, `port`, `host`, `protocol` and `edgeReady`
-   (`false` means Cloudflare hadn't answered after 20 s; tell the user to reload
-   after a few seconds). Later
-   lines can be `reconnecting` (the tunnel is retrying), `error` (`code` and
+   carries `url`, `inspectUrl`, `target`, `port`, `host`, `protocol` and `edgeReady: true`.
+   Earlier lines can be `allocated` (a provisional URL), `edge_connected` or
+   `preview_status`. If `preview_status` reports a timeout, use its `reason` to
+   explain the delay. devhop keeps checking the same URL. Other lines can be
+   `reconnecting` (the tunnel is retrying), `error` (`code` and
    `message`, followed by a non-zero exit) and `closed`.
 3. Give the user the `url`. If they can see the terminal, tell them to scan
    the QR code there (run without `--json` for that). Keep it plain, for example:
@@ -56,7 +58,7 @@ npx devhop 3000 --http2             # use when the tunnel fails on networks that
    - `TUNNEL_START_FAILED` or `TUNNEL_EXITED`: retry once with `--http2`.
    - `INVALID_TARGET`: pass the URL exactly as the dev server printed it.
    - `INVALID_ARGUMENT`: remove the unknown option or extra target named in the
-     `message`; devhop takes one target and `--json`, `--no-qr` and `--http2`.
+     `message`; devhop takes one target and `--json`, `--no-qr`, `--http2` and `--wait-ready`.
 5. When the user is done, stop devhop with SIGINT (Ctrl+C). It shuts down
    cloudflared with it.
 
